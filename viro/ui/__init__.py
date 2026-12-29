@@ -1,1 +1,1 @@
-"""Desktop user interface (PySide6)."""
+"""Desktop user interface (Flet)."""

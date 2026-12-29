@@ -8,12 +8,23 @@ from typing import Callable, Optional
 
 from ..backtest import BacktestConfig, BacktestResult, run_backtest, tune_thresholds
 from ..config import Settings
+from ..forecast import forecast_direction
 from ..indicators import nav_bubble
 from ..market_hours import MarketState, get_market_state, tehran_now
-from ..models import Fund, FundQuote, SignalResult
+from ..models import Fund, FundQuote, Gold18Quote, SignalResult
+from ..scheduled_signals import Slot, build_signal_record, current_slot, next_slot
 from ..signals import SignalEngine
-from ..textfmt import normalize_fa
+from ..simple_view import signal_reasons_fa
+from ..textfmt import fa_digits, normalize_fa
 from .funds import catalog_rows
+from .gold18 import (
+    GOLD18_KEY,
+    GOLD18_SOURCE,
+    GOLD18_SYMBOL,
+    Gold18Client,
+    Gold18Error,
+)
+from .signal_history import HISTORY_FILENAME, MAX_SAVED_SIGNALS, SignalHistory
 from .storage import Storage
 from .tsetmc import NetworkError, TsetmcClient, TsetmcError
 
@@ -22,10 +33,27 @@ ANALYSIS_BARS = 260  # max history passed to the signal engine
 
 
 class MarketService:
-    def __init__(self, client: TsetmcClient, storage: Storage, settings: Settings) -> None:
+    def __init__(
+        self,
+        client: TsetmcClient,
+        storage: Storage,
+        settings: Settings,
+        gold_client: Optional[Gold18Client] = None,
+        history_path: Optional[object] = None,
+    ) -> None:
         self.client = client
         self.storage = storage
         self.settings = settings
+        self.gold_client = gold_client or Gold18Client()
+        # The last saved signals live in a small JSON file next to viro.db, so
+        # they survive closing and reopening the app on Linux and Windows.
+        if history_path is None:
+            history_path = storage.db_path.parent / HISTORY_FILENAME
+        self.signal_history = SignalHistory(history_path, max_items=MAX_SAVED_SIGNALS)
+        if not self.signal_history.path.exists():
+            seed = storage.list_scheduled_signals(GOLD18_KEY, limit=MAX_SAVED_SIGNALS)
+            if seed:
+                self.signal_history.save(seed)
 
     # ------------------------------------------------------------------ #
     # Catalog and resolution
@@ -281,6 +309,230 @@ class MarketService:
                 )
             )
         return out
+
+    # ------------------------------------------------------------------ #
+    # 18-karat gold (TGJU) — price, signal and estimate
+    # ------------------------------------------------------------------ #
+    GOLD18_AUTO_REFRESH_SEC = 300  # auto refresh fetches TGJU at most every 5 minutes
+    GOLD18_MIN_BARS = 66  # 60 warm-up bars + 6 bars to test the next day's open
+
+    def sync_gold18(
+        self,
+        force: bool = True,
+        now: Optional[datetime] = None,
+        min_interval_sec: int = GOLD18_AUTO_REFRESH_SEC,
+    ) -> dict:
+        """Fetch the gold-18 daily history from TGJU, store it and recompute its signal.
+
+        Returns a small summary dict; errors are reported by message and never
+        overwrite stored candles.
+        """
+        current = tehran_now(now)
+        last_fetch = self.storage.get_meta("gold18_fetched_at", "")
+        cached = self.gold18_quote()
+        if not force and last_fetch:
+            try:
+                age = (current - datetime.fromisoformat(last_fetch)).total_seconds()
+            except ValueError:
+                age = None
+            if age is not None and 0 <= age < max(0, int(min_interval_sec)):
+                return {
+                    "ok": True,
+                    "skipped": True,
+                    "error": None,
+                    "candles": 0,
+                    "last_date": cached.date,
+                    "price": cached.price,
+                }
+        try:
+            candles = self.gold_client.fetch_daily()
+        except Gold18Error as exc:
+            message = str(exc)
+            self.storage.set_meta("gold18_last_error", message)
+            return {
+                "ok": False,
+                "skipped": False,
+                "error": message,
+                "candles": 0,
+                "last_date": cached.date,
+                "price": cached.price,
+            }
+        added = self.storage.upsert_candles(GOLD18_KEY, candles)
+        self.storage.set_meta("gold18_fetched_at", current.isoformat(timespec="seconds"))
+        self.storage.set_meta("gold18_last_error", "")
+        self.storage.set_meta("gold18_last_date", candles[-1].date)
+        self.compute_gold18_signal(now=now, save=True)
+        return {
+            "ok": True,
+            "skipped": False,
+            "error": None,
+            "candles": added,
+            "last_date": candles[-1].date,
+            "price": candles[-1].close,
+        }
+
+    def gold18_quote(self) -> Gold18Quote:
+        """Latest stored 18-karat gold price (rials per gram) and its metadata."""
+        fetched_at = self.storage.get_meta("gold18_fetched_at", "")
+        last_error = self.storage.get_meta("gold18_last_error", "") or None
+        bars = self.storage.get_candles(GOLD18_KEY, limit=2)
+        if not bars:
+            return Gold18Quote(
+                fetched_at=fetched_at,
+                source=GOLD18_SOURCE,
+                error=last_error or "قیمت طلای ۱۸ عیار هنوز دریافت نشده است؛ «به‌روزرسانی» را بزنید.",
+            )
+        last = bars[-1]
+        prev_close = bars[-2].close if len(bars) >= 2 else 0.0
+        change_abs = (last.close - prev_close) if prev_close > 0 else 0.0
+        change_pct = ((last.close - prev_close) / prev_close * 100.0) if prev_close > 0 else None
+        return Gold18Quote(
+            price=last.close,
+            open=last.open,
+            high=last.high,
+            low=last.low,
+            change_abs=change_abs,
+            change_pct=change_pct,
+            date=last.date,
+            fetched_at=fetched_at,
+            source=GOLD18_SOURCE,
+            error=last_error,
+        )
+
+    def compute_gold18_signal(
+        self, now: Optional[datetime] = None, save: bool = True
+    ) -> SignalResult:
+        """Run the same signal engine on the 18-karat gold price series."""
+        bars = self.storage.get_candles(GOLD18_KEY, limit=ANALYSIS_BARS)
+        result = self.engine().analyze(
+            bars,
+            symbol=GOLD18_SYMBOL,
+            ins_code=GOLD18_KEY,
+            nav=None,
+            market_open=True,
+            now=now,
+        )
+        if save and bars:
+            self.storage.save_signal(result)
+        return result
+
+    # ------------------------------------------------------------------ #
+    # Scheduled signals: three fixed slots per day (09:00, 14:00, 19:00 Tehran)
+    # ------------------------------------------------------------------ #
+    def scheduled_signals(self, limit: Optional[int] = None) -> list[dict]:
+        """Last saved 18-karat gold signals (at most 10), newest first.
+
+        Read from the persistent history file ``signals_history.json``.
+        """
+        return self.signal_history.list(limit)
+
+    def latest_scheduled_signal(self) -> Optional[dict]:
+        items = self.signal_history.list(1)
+        return items[0] if items else None
+
+    def has_pending_slot(self, now: Optional[datetime] = None) -> bool:
+        """True when the open time slot has no stored signal yet."""
+        slot = current_slot(now)
+        if slot is None:
+            return False
+        return self.storage.get_scheduled_signal(GOLD18_KEY, slot.day, slot.slot) is None
+
+    def run_scheduled_signal(self, now: Optional[datetime] = None) -> dict:
+        """Create the signal of the open time slot once, from real TGJU data.
+
+        Returns a small summary dict:
+
+        * ``created``  – True when a new signal was stored for (day, slot)
+        * ``reason``   – ``created`` | ``exists`` | ``no_slot`` | ``no_data``
+        * ``slot``     – the :class:`Slot` involved (None before 09:00)
+        * ``fetched``  – True when TGJU was contacted in this call
+        * ``summary``  – the ``sync_gold18`` summary of that fetch (or None)
+        * ``stale``    – True when TGJU could not be reached and the last
+                         stored real price was used (marked in the record)
+        """
+        t = tehran_now(now)
+        slot = current_slot(t)
+        if slot is None:
+            return {"created": False, "reason": "no_slot", "slot": None, "fetched": False, "summary": None}
+        if self.storage.get_scheduled_signal(GOLD18_KEY, slot.day, slot.slot) is not None:
+            return {"created": False, "reason": "exists", "slot": slot, "fetched": False, "summary": None}
+
+        summary = self.sync_gold18(force=True, now=t)
+        stale = not bool(summary.get("ok"))
+        bars = self.storage.get_candles(GOLD18_KEY, limit=ANALYSIS_BARS)
+        if not bars or bars[-1].close <= 0:
+            return {
+                "created": False,
+                "reason": "no_data",
+                "slot": slot,
+                "fetched": True,
+                "summary": summary,
+                "error": summary.get("error") or "قیمت طلای ۱۸ عیار در دسترس نیست.",
+            }
+
+        result = self.compute_gold18_signal(now=t, save=True)
+        forecast = forecast_direction(bars)
+        reasons = signal_reasons_fa(result)
+        note_fa = ""
+        if stale:
+            note_fa = (
+                f"دریافت قیمت لحظه‌ای TGJU ناموفق بود ({summary.get('error')})؛ "
+                f"آخرین قیمت ذخیره‌شده مورخ {fa_digits(result.data_date)} استفاده شد."
+            )
+        record = build_signal_record(
+            result,
+            forecast,
+            reasons,
+            slot,
+            computed_at=t,
+            stale=stale,
+            note_fa=note_fa,
+        )
+        created = self.storage.save_scheduled_signal(GOLD18_KEY, slot.day, slot.slot, record)
+        if created:
+            # Keep the last 10 signals in the history file (older ones removed).
+            self.signal_history.add(record)
+        return {
+            "created": created,
+            "reason": "created" if created else "exists",
+            "slot": slot,
+            "fetched": True,
+            "summary": summary,
+            "record": record,
+            "stale": stale,
+            "error": None,
+        }
+
+    def next_slot(self, now: Optional[datetime] = None) -> Slot:
+        return next_slot(now)
+
+    def gold18_estimate(
+        self, horizon_days: int, cfg: Optional[BacktestConfig] = None
+    ) -> tuple[Optional[BacktestResult], str]:
+        """Historical backtest of the same signal on gold-18 data for one horizon.
+
+        Returns ``(result, "")`` or ``(None, error_message)`` when the stored
+        history is not enough. The result is a historical estimate, not a forecast.
+        """
+        horizon = int(horizon_days)
+        bars = self.storage.get_candles(GOLD18_KEY)
+        if not bars:
+            return None, "داده تاریخی طلای ۱۸ عیار ذخیره نشده است."
+        cfg = cfg or self.backtest_config()
+        window = bars[-horizon:] if horizon > 0 else bars
+        if len(window) < self.GOLD18_MIN_BARS:
+            return None, (
+                f"داده کافی برای بازه {fa_digits(horizon)} روزه موجود نیست "
+                f"(فقط {fa_digits(len(window))} کندل ذخیره شده است؛ حداقل "
+                f"{fa_digits(self.GOLD18_MIN_BARS)} کندل لازم است)."
+            )
+        try:
+            result = run_backtest(
+                window, symbol=GOLD18_SYMBOL, ins_code=GOLD18_KEY, cfg=cfg
+            )
+        except ValueError as exc:
+            return None, f"داده کافی نیست: {exc}"
+        return result, ""
 
     # ------------------------------------------------------------------ #
     # Backtest

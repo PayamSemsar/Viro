@@ -56,6 +56,16 @@ def wave_closes(n: int = 240, base: float = 10_000.0) -> list[float]:
     return [base + 900.0 * math.sin(i / 9.0) + 250.0 * math.sin(i / 2.7) for i in range(n)]
 
 
+def zigzag_closes(n: int = 320, base: float = 20_000_000.0, leg: int = 40) -> list[float]:
+    """Alternating up/down legs that make the signal engine buy and sell."""
+    out: list[float] = []
+    price = base
+    for i in range(n):
+        price *= 1.012 if (i // leg) % 2 == 0 else 0.988
+        out.append(price)
+    return out
+
+
 @pytest.fixture
 def rising_candles() -> list[Candle]:
     return candles_from_closes(rising_closes(120))

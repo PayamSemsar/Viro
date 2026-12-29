@@ -1,4 +1,4 @@
-"""Persian text and number formatting helpers (no Qt dependency)."""
+"""Persian text and number formatting helpers."""
 
 from __future__ import annotations
 

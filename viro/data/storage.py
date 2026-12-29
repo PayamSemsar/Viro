@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS signals (
     payload_json TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (ins_code, date)
 );
+CREATE TABLE IF NOT EXISTS scheduled_signals (
+    ins_code TEXT NOT NULL,
+    day TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    due_at TEXT NOT NULL DEFAULT '',
+    computed_at TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'HOLD',
+    price REAL NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (ins_code, day, slot)
+);
 CREATE TABLE IF NOT EXISTS intraday (
     ins_code TEXT NOT NULL,
     date TEXT NOT NULL,
@@ -69,6 +80,7 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_candles_date ON candles (date);
+CREATE INDEX IF NOT EXISTS idx_scheduled_day ON scheduled_signals (ins_code, day DESC, slot DESC);
 """
 
 
@@ -308,6 +320,68 @@ class Storage:
             return json.loads(row["payload_json"])
         except ValueError:
             return None
+
+    # -- scheduled signals (three fixed slots per day) ------------------- #
+    def save_scheduled_signal(self, ins_code: str, day: str, slot: str, payload: dict) -> bool:
+        """Store one scheduled signal. Returns False if (day, slot) already exists."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO scheduled_signals (ins_code, day, slot, due_at, computed_at, action, price, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ins_code, day, slot) DO NOTHING
+                """,
+                (
+                    ins_code,
+                    day,
+                    slot,
+                    str(payload.get("due_at", "")),
+                    str(payload.get("computed_at", "")),
+                    str(payload.get("action", "HOLD")),
+                    float(payload.get("price") or 0.0),
+                    json.dumps(payload, ensure_ascii=False),
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def get_scheduled_signal(self, ins_code: str, day: str, slot: str) -> Optional[dict]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM scheduled_signals WHERE ins_code = ? AND day = ? AND slot = ?",
+                (ins_code, day, slot),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["payload_json"])
+        except ValueError:
+            return None
+
+    def list_scheduled_signals(self, ins_code: str, limit: Optional[int] = None) -> list[dict]:
+        """Stored scheduled signals, newest first (day DESC, slot DESC)."""
+        query = "SELECT payload_json FROM scheduled_signals WHERE ins_code = ? ORDER BY day DESC, slot DESC"
+        params: list = [ins_code]
+        if limit is not None and int(limit) > 0:
+            query += " LIMIT ?"
+            params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        out: list[dict] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"])
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                out.append(payload)
+        return out
+
+    def count_scheduled_signals(self, ins_code: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM scheduled_signals WHERE ins_code = ?", (ins_code,)
+            ).fetchone()
+        return int(row["n"]) if row else 0
 
     # -- intraday -------------------------------------------------------- #
     def save_intraday(self, ins_code: str, bars: Sequence[dict]) -> int:

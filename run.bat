@@ -1,9 +1,18 @@
 @echo off
 rem Viro launcher for Windows. Creates a local virtual environment on first run.
+rem The interface is Flet; with --gui cli Viro runs in CLI mode.
 cd /d "%~dp0"
 
-if exist ".venv\Scripts\python.exe" goto run
+if not exist ".venv\Scripts\python.exe" goto create
 
+".venv\Scripts\python.exe" -c "import flet" >nul 2>&1
+if not errorlevel 1 goto run
+echo Installing missing dependencies...
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+if errorlevel 1 goto failed
+goto run
+
+:create
 echo Creating virtual environment and installing dependencies (first run only)...
 py -3 -m venv .venv 2>nul
 if not exist ".venv\Scripts\python.exe" python -m venv .venv

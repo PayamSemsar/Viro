@@ -11,7 +11,7 @@ from pathlib import Path
 APP_NAME = "Viro"
 APP_NAME_FA = "ویرو"
 APP_VERSION = "1.0.0"
-APP_TAGLINE = "سیگنال‌دهی خصوصی صندوق‌های طلای بورس ایران"
+APP_TAGLINE = "قیمت و سیگنال طلای ۱۸ عیار"
 
 # Keys of the indicators that take part in the weighted score.
 INDICATOR_KEYS: tuple[str, ...] = (

@@ -68,6 +68,22 @@ class FundQuote:
 
 
 @dataclass
+class Gold18Quote:
+    """Latest snapshot of the 18-karat gold price per gram (rials)."""
+
+    price: float = 0.0  # rials per gram
+    open: float = 0.0
+    high: float = 0.0
+    low: float = 0.0
+    change_abs: float = 0.0
+    change_pct: Optional[float] = None
+    date: str = ""  # date of the last TGJU row
+    fetched_at: str = ""  # when our app last fetched TGJU successfully
+    source: str = "TGJU"
+    error: Optional[str] = None
+
+
+@dataclass
 class Vote:
     """One indicator's opinion."""
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Viro launcher for Linux. Creates a local virtual environment on first run.
+# The interface is Flet; without Flet (or with --gui cli) Viro runs in CLI mode.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,6 +14,9 @@ if [ ! -x ".venv/bin/python" ]; then
     exit 1
   fi
   ./.venv/bin/python -m pip install --upgrade pip
+  ./.venv/bin/python -m pip install -r requirements.txt
+elif ! ./.venv/bin/python -c "import flet" >/dev/null 2>&1; then
+  echo "Installing missing dependencies..."
   ./.venv/bin/python -m pip install -r requirements.txt
 fi
 
