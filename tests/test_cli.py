@@ -7,7 +7,7 @@ from pathlib import Path
 
 from conftest import candles_from_closes, wave_closes
 from viro import cli
-from viro.config import AppPaths, Settings
+from viro.config import AppPaths, DataMigrationError, Settings
 from viro.data.funds import GOLD_FUNDS
 from viro.data.service import MarketService
 from viro.data.storage import Storage
@@ -127,6 +127,16 @@ def test_signal_command_fails_fast_when_offline_and_unknown(tmp_path, monkeypatc
     assert code == 2
     assert "پیدا نشد" in captured.err
     assert service.client.calls == 0
+
+
+def test_data_migration_error_prints_persian_message(monkeypatch, capsys):
+    def boom(data_dir=None):
+        raise DataMigrationError("انتقال داده‌های قدیمی ویرو ممکن نشد")
+
+    monkeypatch.setattr(cli, "build_service", boom)
+    assert cli.main(["status"]) == 1
+    err = capsys.readouterr().err
+    assert "انتقال داده‌های قدیمی" in err
 
 
 def test_global_data_dir_can_come_before_or_after_subcommand(tmp_path, capsys):

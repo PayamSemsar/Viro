@@ -20,6 +20,10 @@ venv/
 secrets*.json
 settings.json
 
+# Local project data folder: keep only the empty placeholder in git and zips
+data/*
+!data/.gitkeep
+
 # Build output / demo artifacts
 build/
 dist/

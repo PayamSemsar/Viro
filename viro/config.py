@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -60,16 +61,93 @@ DEFAULT_BUY_THRESHOLD = 0.20
 DEFAULT_SELL_THRESHOLD = -0.20
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR_NAME = "data"
+
+# Files from the old per-user folder that are moved into the project data folder once.
+LEGACY_DATA_FILES: tuple[str, ...] = (
+    "viro.db",
+    "viro.db-wal",
+    "viro.db-shm",
+    "settings.json",
+    "signals_history.json",
+)
+
+
+class DataMigrationError(RuntimeError):
+    """Old Viro data could not be moved into the project data folder."""
+
+
 def default_data_dir() -> Path:
-    """Return the per-user data directory (overridable with VIRO_DATA_DIR)."""
+    """Return the data folder next to the app source (overridable with VIRO_DATA_DIR)."""
     env = os.environ.get("VIRO_DATA_DIR")
     if env:
         return Path(env).expanduser()
+    return PROJECT_ROOT / DATA_DIR_NAME
+
+
+def legacy_data_dir() -> Path:
+    """Return the old per-user data folder used by earlier Viro versions."""
     if sys.platform.startswith("win"):
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:
             return Path(base) / "Viro"
     return Path.home() / ".viro"
+
+
+def migrate_legacy_data(
+    legacy: Path | None = None, target: Path | None = None
+) -> list[Path]:
+    """Move the old per-user data files into the project data folder once.
+
+    Files are moved (not copied) and the old files are removed from the legacy
+    folder. If the target folder already holds Viro data, nothing is touched.
+    Raises ``DataMigrationError`` with a clear Persian message on failure.
+    """
+    legacy_dir = Path(legacy) if legacy is not None else legacy_data_dir()
+    target_dir = Path(target) if target is not None else default_data_dir()
+    if not legacy_dir.is_dir():
+        return []
+    sources = [legacy_dir / name for name in LEGACY_DATA_FILES if (legacy_dir / name).is_file()]
+    if not sources:
+        return []
+    try:
+        if legacy_dir.resolve() == target_dir.resolve():
+            return []
+    except OSError:
+        pass
+    if target_dir.is_dir() and any((target_dir / name).exists() for name in LEGACY_DATA_FILES):
+        # The project data folder already has data; keep both folders as they are.
+        return []
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise DataMigrationError(
+            f"ساخت پوشه داده «{target_dir}» ممکن نشد: {exc}. "
+            "دسترسی نوشتن در پوشه برنامه را بررسی کنید."
+        ) from exc
+    moved: list[Path] = []
+    try:
+        for src in sources:
+            dst = target_dir / src.name
+            shutil.move(str(src), str(dst))
+            moved.append(dst)
+    except OSError as exc:
+        # Put back any file that was already moved so the data does not split in two.
+        for dst in moved:
+            try:
+                shutil.move(str(dst), str(legacy_dir / dst.name))
+            except OSError:
+                pass
+        raise DataMigrationError(
+            f"انتقال داده‌های قدیمی ویرو از «{legacy_dir}» به «{target_dir}» ممکن نشد: {exc}. "
+            "دسترسی نوشتن پوشه را بررسی کنید یا فایل‌ها را دستی منتقل کنید."
+        ) from exc
+    try:
+        legacy_dir.rmdir()  # only removes the old folder when it is empty
+    except OSError:
+        pass
+    return moved
 
 
 @dataclass
@@ -81,8 +159,19 @@ class AppPaths:
 
     @classmethod
     def create(cls, data_dir: Path | None = None) -> "AppPaths":
-        base = Path(data_dir) if data_dir is not None else default_data_dir()
-        base.mkdir(parents=True, exist_ok=True)
+        if data_dir is not None:
+            base = Path(data_dir)
+        else:
+            base = default_data_dir()
+            if not os.environ.get("VIRO_DATA_DIR"):
+                migrate_legacy_data(target=base)
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise DataMigrationError(
+                f"ساخت پوشه داده «{base}» ممکن نشد: {exc}. "
+                "دسترسی نوشتن در پوشه برنامه را بررسی کنید."
+            ) from exc
         return cls(
             data_dir=base,
             db_path=base / "viro.db",

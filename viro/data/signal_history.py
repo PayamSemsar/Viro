@@ -1,9 +1,9 @@
 """JSON file that keeps the last saved signals (default: 10, newest first).
 
 The file lives in the Viro data directory next to ``viro.db``
-(``~/.viro/signals_history.json`` on Linux, ``%LOCALAPPDATA%\\Viro\\signals_history.json``
-on Windows, or ``VIRO_DATA_DIR`` when set), so it survives closing and reopening
-the app and works on both operating systems.
+(``data/signals_history.json`` in the project folder next to the app source,
+or the ``VIRO_DATA_DIR`` folder / ``--data-dir`` folder when set), so it survives
+closing and reopening the app and works on both operating systems.
 
 Older signals are dropped when the list grows past ``max_items``.
 """

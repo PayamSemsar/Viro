@@ -14,7 +14,7 @@ import sys
 from typing import Optional
 
 from .backtest import BacktestResult
-from .config import APP_NAME_FA, APP_VERSION, AppPaths, Settings
+from .config import APP_NAME_FA, APP_VERSION, AppPaths, DataMigrationError, Settings
 from .data.service import MarketService
 from .data.storage import Storage
 from .data.tsetmc import TsetmcClient
@@ -206,12 +206,12 @@ def cmd_backtest(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="viro", description="Viro — سیگنال‌دهی صندوق‌های طلای بورس ایران")
-    parser.add_argument("--data-dir", default=None, help="پوشه داده (پیش‌فرض: ~/.viro)")
+    parser.add_argument("--data-dir", default=None, help="پوشه داده (پیش‌فرض: پوشه data کنار برنامه)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_data_dir(subparser: argparse.ArgumentParser) -> None:
         # SUPPRESS keeps the value of the global --data-dir when the option is not repeated.
-        subparser.add_argument("--data-dir", default=argparse.SUPPRESS, help="پوشه داده (پیش‌فرض: ~/.viro)")
+        subparser.add_argument("--data-dir", default=argparse.SUPPRESS, help="پوشه داده (پیش‌فرض: پوشه data کنار برنامه)")
 
     p_status = sub.add_parser("status", help="وضعیت پایگاه داده و بازار")
     add_data_dir(p_status)
@@ -244,6 +244,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
+    except DataMigrationError as exc:
+        print(f"خطا: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("لغو شد.", file=sys.stderr)
         return 130

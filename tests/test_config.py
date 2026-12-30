@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+import viro.config as config
 from viro.config import (
     DEFAULT_WEIGHTS,
     INDICATOR_KEYS,
     AppPaths,
+    DataMigrationError,
     Settings,
     default_data_dir,
+    legacy_data_dir,
+    migrate_legacy_data,
 )
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_default_weights_cover_all_indicators_and_sum_to_one():
@@ -92,3 +100,128 @@ def test_app_paths_creates_directory(tmp_path):
 def test_default_data_dir_env_override(monkeypatch, tmp_path):
     monkeypatch.setenv("VIRO_DATA_DIR", str(tmp_path / "custom"))
     assert default_data_dir() == tmp_path / "custom"
+
+
+def test_default_data_dir_is_data_folder_next_to_source(monkeypatch, tmp_path):
+    monkeypatch.delenv("VIRO_DATA_DIR", raising=False)
+    # The path is relative to the program, not to the current working folder.
+    monkeypatch.chdir(tmp_path)
+    assert default_data_dir() == PROJECT_ROOT / "data"
+    assert default_data_dir().is_absolute()
+
+
+def test_legacy_data_dir_on_linux_is_home_dot_viro(monkeypatch, tmp_path):
+    monkeypatch.setattr(config.sys, "platform", "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert legacy_data_dir() == tmp_path / ".viro"
+
+
+def test_legacy_data_dir_on_windows_is_localappdata_viro(monkeypatch, tmp_path):
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert legacy_data_dir() == tmp_path / "Viro"
+
+
+def test_migrate_legacy_data_moves_db_settings_and_history(tmp_path):
+    legacy = tmp_path / "home" / ".viro"
+    target = tmp_path / "project" / "data"
+    legacy.mkdir(parents=True)
+    (legacy / "viro.db").write_bytes(b"db-bytes")
+    (legacy / "viro.db-wal").write_bytes(b"wal-bytes")
+    (legacy / "settings.json").write_text('{"buy_threshold": 0.3}', encoding="utf-8")
+    (legacy / "signals_history.json").write_text('{"signals": []}', encoding="utf-8")
+
+    moved = migrate_legacy_data(legacy, target)
+
+    assert sorted(p.name for p in moved) == ["settings.json", "signals_history.json", "viro.db", "viro.db-wal"]
+    assert (target / "viro.db").read_bytes() == b"db-bytes"
+    assert (target / "viro.db-wal").read_bytes() == b"wal-bytes"
+    assert "0.3" in (target / "settings.json").read_text(encoding="utf-8")
+    assert "signals" in (target / "signals_history.json").read_text(encoding="utf-8")
+    # Data is moved, not copied: the old files and the empty old folder are gone.
+    assert not (legacy / "viro.db").exists()
+    assert not (legacy / "settings.json").exists()
+    assert not (legacy / "signals_history.json").exists()
+    assert not legacy.exists()
+
+
+def test_migrate_legacy_data_keeps_existing_target_data(tmp_path):
+    legacy = tmp_path / "old"
+    target = tmp_path / "data"
+    legacy.mkdir()
+    target.mkdir()
+    (legacy / "viro.db").write_bytes(b"old-db")
+    (legacy / "settings.json").write_text('{"buy_threshold": 0.1}', encoding="utf-8")
+    (target / "viro.db").write_bytes(b"new-db")
+
+    assert migrate_legacy_data(legacy, target) == []
+
+    assert (target / "viro.db").read_bytes() == b"new-db"
+    assert not (target / "settings.json").exists()
+    assert (legacy / "viro.db").read_bytes() == b"old-db"
+    assert (legacy / "settings.json").exists()
+
+
+def test_migrate_legacy_data_without_old_folder_does_nothing(tmp_path):
+    target = tmp_path / "data"
+    assert migrate_legacy_data(tmp_path / "missing", target) == []
+    assert not target.exists()
+
+
+def test_migrate_legacy_data_failure_raises_clear_persian_error(tmp_path, monkeypatch):
+    legacy = tmp_path / "old"
+    target = tmp_path / "data"
+    legacy.mkdir()
+    (legacy / "viro.db").write_bytes(b"db")
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config.shutil, "move", fail)
+    with pytest.raises(DataMigrationError) as info:
+        migrate_legacy_data(legacy, target)
+    message = str(info.value)
+    assert "انتقال" in message
+    assert "ممکن نشد" in message
+    assert str(legacy) in message
+    assert str(target) in message
+    assert "disk full" in message
+    assert (legacy / "viro.db").exists()
+
+
+def test_app_paths_default_migrates_legacy_into_project_data(monkeypatch, tmp_path):
+    target = tmp_path / "data"
+    legacy = tmp_path / "old"
+    legacy.mkdir()
+    (legacy / "viro.db").write_bytes(b"db")
+    (legacy / "signals_history.json").write_text("[]", encoding="utf-8")
+    monkeypatch.delenv("VIRO_DATA_DIR", raising=False)
+    monkeypatch.setattr(config, "default_data_dir", lambda: target)
+    monkeypatch.setattr(config, "legacy_data_dir", lambda: legacy)
+
+    paths = AppPaths.create()
+
+    assert paths.data_dir == target
+    assert paths.db_path == target / "viro.db"
+    assert (target / "viro.db").read_bytes() == b"db"
+    assert (target / "signals_history.json").exists()
+    assert not (legacy / "viro.db").exists()
+
+
+def test_app_paths_explicit_or_env_dir_does_not_migrate(monkeypatch, tmp_path):
+    legacy = tmp_path / "old"
+    legacy.mkdir()
+    (legacy / "viro.db").write_bytes(b"old")
+    monkeypatch.setattr(config, "legacy_data_dir", lambda: legacy)
+
+    explicit = tmp_path / "explicit"
+    AppPaths.create(explicit)
+    assert not (explicit / "viro.db").exists()
+    assert (legacy / "viro.db").exists()
+
+    env_dir = tmp_path / "envdata"
+    monkeypatch.setenv("VIRO_DATA_DIR", str(env_dir))
+    paths = AppPaths.create()
+    assert paths.data_dir == env_dir
+    assert not (env_dir / "viro.db").exists()
+    assert (legacy / "viro.db").exists()

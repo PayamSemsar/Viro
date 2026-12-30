@@ -24,7 +24,7 @@ from .backend import (
     normalize_backend_choice,
     select_backend,
 )
-from .config import AppPaths, Settings
+from .config import AppPaths, DataMigrationError, Settings
 
 FLET_INSTALL_HINT = (
     "Flet نصب نیست. این بسته‌ها را نصب کنید: pip install -r requirements.txt "
@@ -125,7 +125,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             print("فعلاً حالت CLI اجرا می‌شود.", file=sys.stderr)
         return launch_cli(data_dir)
 
-    service, paths, settings = _build_service(data_dir)
+    try:
+        service, paths, settings = _build_service(data_dir)
+    except DataMigrationError as exc:
+        print(f"خطا: {exc}", file=sys.stderr)
+        return 1
     try:
         return launch_flet(service, paths, settings, auto_refresh)
     except FletLoadError as exc:

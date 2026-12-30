@@ -57,7 +57,7 @@ python -m pytest -q tests/test_jalali.py tests/test_chart_data.py
 | `tests/test_storage.py` | رفت‌وبرگشت کندل، به‌روزرسانی تکراری، جداسازی صندوق‌ها، صندوق‌ها و ترتیب، NAV آخرین، سیگنال، درون‌روزی، متادیتا و آمار |
 | `tests/test_tsetmc_client.py` | امنیت آدرس (فقط `https://cdn.tsetmc.com`، رد مسیرهای نامعتبر)، غیرفعال بودن redirect، timeout، تلاش مجدد، پاسخ بزرگ، JSON خراب، پاسخ خالی، کد وضعیت غیر ۲۰۰، پارس جستجو، کندل روزانه (مرتب‌سازی، حذف تکراری، جایگزین قیمت خالی)، NAV، NAV جایگزین ETF، آخرین قیمت و درون‌روزی. همه با نشست HTTP ساختگی و بدون شبکه. |
 | `tests/test_service.py` | کاتالوگ فقط طلا (۲۷ صندوق)، شناسایی insCode، استفاده از insCode راهنما در نبود نتیجه جستجو، ذخیره کندل/NAV/سیگنال، پرچم بازار بسته، جدول quotes، جمع‌آوری خطاها، نبود داده، بک‌تست آفلاین و تنظیم آستانه‌ها |
-| `tests/test_config.py` | وزن‌های پیش‌فرض، نرمال‌سازی، محدودسازی مقادیر، ذخیره/بارگذاری، فایل خراب، مسیر داده و `VIRO_DATA_DIR` |
+| `tests/test_config.py` | وزن‌های پیش‌فرض، نرمال‌سازی، محدودسازی مقادیر، ذخیره/بارگذاری، فایل خراب، مسیر داده `data/` کنار سورس (مستقل از پوشه کاری)، `VIRO_DATA_DIR`، پوشه قدیمی `~/.viro`/`%LOCALAPPDATA%\Viro`، انتقال واقعی `viro.db`/`settings.json`/`signals_history.json`، دست‌نزدن به `data/` دارای داده، و خطای فارسی در شکست انتقال |
 | `tests/test_market_hours.py` | روزهای معاملاتی، تعطیلات، مرزهای ۹:۰۰ و ۱۲:۳۰، جمعه، تبدیل UTC به وقت تهران |
 | `tests/test_cli.py` | دستور `status`، خطای سریع `refresh` در نبود شبکه، خروجی `signal` با دلایل فارسی، `backtest --offline` با متن کامل، نماد ناموجود، و `--data-dir` قبل یا بعد از دستور |
 | `tests/test_backend.py` | انتخاب backend بین Flet و CLI، مقدار `VIRO_GUI` و `--gui`، نامعتبر بودن `qt`/`tk` و مقدارهای ناشناخته، `flet_available()` |
@@ -75,12 +75,13 @@ python -m pytest -q tests/test_jalali.py tests/test_chart_data.py
 
 ## نتیجه دقیق آخرین اجرا در محیط ساخت
 
-- تاریخ اجرا: ۲۰۲۶-۱۲-۲۷
-- محیط: Ubuntu 24.04 (کاوشگر ابری لینوکس)، Python 3.12.3، Flet 1.2.1، pytest 9.2.0 (همه در `.venv` پروژه).
+- تاریخ اجرا: ۲۰۲۶-۱۲-۳۰
+- محیط: Ubuntu 24.04 (کاوشگر ابری لینوکس)، Python 3.12.3، Flet 1.2.2، pytest 9.2.0 (همه در `.venv` پروژه).
 - دستور: `.venv/bin/python -m pytest -q`
-- نتیجه آخرین اجرا (پس از چیدمان بدون اسکرول، دلایل سیگنال، پیش‌بینی جهت و سه نوبت روزانه): **`227 passed, 3 skipped in 50.92s`**
-  - ۲۲۷ تست پاس شد؛ شامل تست‌های جدید `tests/test_forecast.py` و `tests/test_scheduled_signals.py`، تست‌های به‌روز `tests/test_simple_view.py` و `tests/test_flet_app.py` (۵۲ تست در این چهار فایل)، `tests/test_gold18.py`، بخش خرید و نبض بورس (کد قدیمی) و تست زنده TGJU (`tests/test_live_tgju.py`) که در همین اجرا پاس شد.
+- نتیجه آخرین اجرا (پس از انتقال پوشه داده به `data/` کنار سورس و مهاجرت خودکار داده قدیمی): **`260 passed, 3 skipped in 62.43s`**
+  - ۲۶۰ تست پاس شد؛ شامل تست‌های جدید مسیر داده در `tests/test_config.py` (پوشه `data/` کنار سورس مستقل از پوشه کاری، پوشه قدیمی لینوکس/ویندوز، انتقال واقعی `viro.db`/`settings.json`/`signals_history.json`، دست‌نزدن به `data/` دارای داده، خطای فارسی در شکست انتقال، و مهاجرت از `AppPaths.create()`) و تست خطای فارسی و خروج در `tests/test_app_fallback.py` و `tests/test_cli.py`؛ به‌همراه تست‌های قبلی چیدمان/خوانایی رابط، نمودار، تاریخ شمسی، تاریخچه در فایل و تست زنده TGJU (`tests/test_live_tgju.py`) که در همین اجرا پاس شد.
   - ۳ تست skip شد؛ هر سه در `tests/test_live_tsetmc.py` با دلیل: «TSETMC در این محیط در دسترس نیست: cdn.tsetmc.com:443 در دسترس نیست (TimeoutError)». رابط ساده از TSETMC استفاده نمی‌کند.
+- اجرای پیشین (پس از بزرگ‌تر شدن فونت‌ها و چیدمان بدون اسکرول): `249 passed, 3 skipped in 57.68s`.
 - اجرای پیشین (پس از منوی دو صفحه‌ای و رفع باگ نمودار): `205 passed, 3 skipped in 68.39s`.
 
 ## داده زنده TGJU (طلای ۱۸ عیار) — تأیید شده

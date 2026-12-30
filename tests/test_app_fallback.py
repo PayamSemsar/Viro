@@ -107,6 +107,19 @@ def test_launch_cli_prints_status(tmp_path, capsys):
     assert "python -m viro.cli refresh --full" in out
 
 
+def test_data_migration_error_prints_clear_fa_message_and_exits(monkeypatch, capsys):
+    monkeypatch.delenv("VIRO_GUI", raising=False)
+    monkeypatch.setattr(app, "flet_available", lambda: True)
+
+    def boom(data_dir=None):
+        raise app.DataMigrationError("انتقال داده‌های قدیمی ویرو ممکن نشد")
+
+    monkeypatch.setattr(app, "_build_service", boom)
+    assert app.main([]) == 1
+    err = capsys.readouterr().err
+    assert "انتقال داده‌های قدیمی" in err
+
+
 def test_parse_args_reads_gui_option():
     data_dir, auto_refresh, gui = app._parse_args(
         ["run.py", "--data-dir", "/tmp/d", "--no-refresh", "--gui", "flet"]
